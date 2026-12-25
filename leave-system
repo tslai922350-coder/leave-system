@@ -131,7 +131,7 @@
   </div>
 
   <script>
-    const API_URL = 'https://script.google.com/macros/s/AKfycbzfKFSmM1kAScJFVFheniVm1lvSs1USnrzFjkNWYQwSzxzHk1ZViXwykQN332Ags8M9/exec';
+    const API_URL = 'https://script.google.com/macros/s/AKfycbx7OREY1HdsqLT6YZg7r0L2rHOmc0J8URdtUzg4nRCLUznurVt2OJP4czYkLlS9pLVtFQ/exec';
     const STORAGE_KEY = 'leave_system_employees_shared';
     const LEGACY_KEYS = ['leave_system_employees_v1'];
 
@@ -218,4 +218,265 @@
         months.map(m => `<option value="${m}">${m}</option>`).join('');
       if (defaultMonth && months.includes(defaultMonth)) {
         filterMonthSelect.value = defaultMonth;
-      } else if (!filterMonthSelect.dataset.i
+      }
+      filterMonthSelect.dataset.initialized = '1';
+    }
+
+    function updateClock() {
+      const now = new Date();
+      const rocYear = now.getFullYear() - 1911;
+      const month = String(now.getMonth() + 1).padStart(2, '0');
+      const day = String(now.getDate()).padStart(2, '0');
+      const weekNames = ['日', '一', '二', '三', '四', '五', '六'];
+      document.getElementById('rocDateText').textContent =
+        `民國 ${rocYear} 年 ${month} 月 ${day} 日（週${weekNames[now.getDay()]}）`;
+      document.getElementById('clockText').textContent =
+        now.toTimeString().slice(0, 8);
+    }
+
+    function initDateSelectors() {
+      const now = new Date();
+      const currentRocYear = now.getFullYear() - 1911;
+      const years = [currentRocYear - 1, currentRocYear, currentRocYear + 1];
+
+      const fillRange = (id, values, formatFn, defaultVal) => {
+        const el = document.getElementById(id);
+        el.innerHTML = values.map(v => `<option value="${v}">${formatFn(v)}</option>`).join('');
+        el.value = String(defaultVal);
+      };
+
+      const months = Array.from({ length: 12 }, (_, i) => i + 1);
+      const days = Array.from({ length: 31 }, (_, i) => i + 1);
+      const hours = Array.from({ length: 24 }, (_, i) => i);
+      const minutes = [0, 30];
+
+      fillRange('startYear', years, v => `${v}年`, currentRocYear);
+      fillRange('startMonth', months, v => `${String(v).padStart(2, '0')}月`, now.getMonth() + 1);
+      fillRange('startDay', days, v => `${String(v).padStart(2, '0')}日`, now.getDate());
+      fillRange('startHour', hours, v => `${String(v).padStart(2, '0')}時`, 9);
+      fillRange('startMinute', minutes, v => `${String(v).padStart(2, '0')}分`, 0);
+
+      fillRange('endYear', years, v => `${v}年`, currentRocYear);
+      fillRange('endMonth', months, v => `${String(v).padStart(2, '0')}月`, now.getMonth() + 1);
+      fillRange('endDay', days, v => `${String(v).padStart(2, '0')}日`, now.getDate());
+      fillRange('endHour', hours, v => `${String(v).padStart(2, '0')}時`, 18);
+      fillRange('endMinute', minutes, v => `${String(v).padStart(2, '0')}分`, 0);
+    }
+
+    function renderEmployeeSelect() {
+      const select = document.getElementById('employeeSelect');
+      const current = select.value;
+      const names = getAllEmployees();
+      select.innerHTML = '<option value="">請選擇或新增員工</option>' +
+        names.map(name => `<option value="${name}">${name}</option>`).join('');
+      if (current && names.includes(current)) {
+        select.value = current;
+      }
+      syncFilterOptions();
+    }
+
+    async function fetchRecords() {
+      const listEl = document.getElementById('recordsList');
+      listEl.innerHTML = '<div class="text-center py-6 text-slate-400 text-xs">載入中...</div>';
+      try {
+        const res = await fetch(`${API_URL}?action=list`);
+        const data = await res.json();
+        latestRows = Array.isArray(data.rows) ? data.rows : [];
+        if (Array.isArray(data.employees)) cloudEmployees = data.employees;
+        renderEmployeeSelect();
+        renderRecords();
+      } catch (err) {
+        listEl.innerHTML = '<div class="text-center py-6 text-rose-500 text-xs">讀取紀錄失敗，請稍後再試</div>';
+      }
+    }
+
+    function renderRecords() {
+      const listEl = document.getElementById('recordsList');
+      const empFilter = document.getElementById('filterEmployeeSelect').value;
+      const monthFilter = document.getElementById('filterMonthSelect').value;
+
+      const filtered = latestRows.filter(r => {
+        if (empFilter && r.employee !== empFilter) return false;
+        if (monthFilter && r.monthKey !== monthFilter) return false;
+        return true;
+      });
+
+      const summaryBox = document.getElementById('monthlySummaryBox');
+      if (empFilter && monthFilter) {
+        const totals = {};
+        filtered.forEach(r => {
+          const hrs = Number(r.hours || 0);
+          totals[r.leaveType] = (totals[r.leaveType] || 0) + (Number.isFinite(hrs) ? hrs : 0);
+        });
+        const entries = Object.entries(totals);
+        summaryBox.classList.remove('hidden');
+        document.getElementById('monthlySummaryTitle').textContent = `${empFilter}｜${monthFilter} 各假別統計`;
+        document.getElementById('monthlySummaryList').innerHTML = entries.length
+          ? entries.map(([k, v]) => `<span class="px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800">${k} ${v} 小時</span>`).join('')
+          : '<span class="text-emerald-700">本月尚無請假紀錄</span>';
+      } else {
+        summaryBox.classList.add('hidden');
+      }
+
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="text-center py-6 text-slate-400 text-xs">查無符合條件的請假紀錄</div>';
+        updateSelectAllBtnState();
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((r, idx) => `
+        <div class="rounded-xl border border-slate-200 p-3 space-y-1 bg-slate-50/40">
+          <div class="flex items-center justify-between gap-2">
+            <label class="flex items-center gap-2 font-medium text-slate-900">
+              <input type="checkbox" class="record-check rounded" data-row-id="${r.rowId ?? r.id ?? idx}" />
+              <span>${r.employee || '未命名'}</span>
+              <span class="text-xs px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700">${r.leaveType || ''}</span>
+            </label>
+            <span class="text-xs font-semibold text-emerald-700">${r.hours ?? ''} 小時</span>
+          </div>
+          <div class="text-xs text-slate-500 pl-6">
+            ${normalizeRocDisplay(r.startText || '')} ～ ${normalizeRocDisplay(r.endText || '')}
+          </div>
+          ${r.note ? `<div class="text-xs text-slate-600 pl-6">備註：${r.note}</div>` : ''}
+          ${r.imageUrl ? `<div class="pl-6 pt-1"><a href="${r.imageUrl}" target="_blank" rel="noopener" class="text-xs text-blue-600 underline">查看假單圖片</a></div>` : ''}
+        </div>
+      `).join('');
+
+      document.querySelectorAll('.record-check').forEach(el => {
+        el.addEventListener('change', updateSelectAllBtnState);
+      });
+      updateSelectAllBtnState();
+    }
+
+    document.getElementById('addEmployeeBtn').addEventListener('click', () => {
+      const name = (prompt('請輸入新員工姓名：') || '').trim();
+      if (!name) return;
+      const list = getSavedEmployees();
+      if (!list.includes(name)) {
+        list.push(name);
+        saveEmployees(list);
+      }
+      renderEmployeeSelect();
+      document.getElementById('employeeSelect').value = name;
+    });
+
+    document.getElementById('removeEmployeeBtn').addEventListener('click', () => {
+      const select = document.getElementById('employeeSelect');
+      const target = select.value;
+      if (!target) return alert('請先選擇要移除的員工');
+      if (!confirm(`確定要從本機名單移除「${target}」嗎？`)) return;
+      saveEmployees(getSavedEmployees().filter(n => n !== target));
+      renderEmployeeSelect();
+    });
+
+    document.getElementById('imageInput').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const maxW = 1200;
+          const scale = Math.min(1, maxW / img.width);
+          canvas.width = img.width * scale;
+          canvas.height = img.height * scale;
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          compressedImageBase64 = canvas.toDataURL('image/jpeg', 0.8);
+          document.getElementById('previewImg').src = compressedImageBase64;
+          document.getElementById('previewBox').classList.remove('hidden');
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('submitLeaveBtn').addEventListener('click', async () => {
+      const employee = document.getElementById('employeeSelect').value;
+      if (!employee) return alert('請先選擇員工');
+
+      const payload = {
+        action: 'submit',
+        employee,
+        leaveType: document.getElementById('leaveType').value,
+        note: document.getElementById('noteInput').value.trim(),
+        start: {
+          rocYear: Number(document.getElementById('startYear').value),
+          month: Number(document.getElementById('startMonth').value),
+          day: Number(document.getElementById('startDay').value),
+          hour: Number(document.getElementById('startHour').value),
+          minute: Number(document.getElementById('startMinute').value),
+        },
+        end: {
+          rocYear: Number(document.getElementById('endYear').value),
+          month: Number(document.getElementById('endMonth').value),
+          day: Number(document.getElementById('endDay').value),
+          hour: Number(document.getElementById('endHour').value),
+          minute: Number(document.getElementById('endMinute').value),
+        },
+        imageBase64: compressedImageBase64,
+      };
+
+      const btn = document.getElementById('submitLeaveBtn');
+      btn.disabled = true;
+      btn.textContent = '送出中...';
+      try {
+        const res = await fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.ok === false) throw new Error(data.message || '送出失敗');
+        alert('請假單已送出');
+        compressedImageBase64 = '';
+        document.getElementById('imageInput').value = '';
+        document.getElementById('noteInput').value = '';
+        document.getElementById('previewBox').classList.add('hidden');
+        await fetchRecords();
+      } catch (err) {
+        alert(`送出失敗：${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<div class="text-base">送出請假單</div>';
+      }
+    });
+
+    document.getElementById('filterEmployeeSelect').addEventListener('change', renderRecords);
+    document.getElementById('filterMonthSelect').addEventListener('change', renderRecords);
+    document.getElementById('refreshBtn').addEventListener('click', fetchRecords);
+
+    document.getElementById('selectAllBtn').addEventListener('click', () => {
+      const checks = Array.from(document.querySelectorAll('.record-check'));
+      if (!checks.length) return;
+      const shouldCheck = !checks.every(c => c.checked);
+      checks.forEach(c => { c.checked = shouldCheck; });
+      updateSelectAllBtnState();
+    });
+
+    document.getElementById('deleteSelectedBtn').addEventListener('click', async () => {
+      const ids = Array.from(document.querySelectorAll('.record-check:checked')).map(el => el.dataset.rowId);
+      if (!ids.length) return alert('請先勾選要刪除的紀錄');
+      if (!confirm(`確定要刪除勾選的 ${ids.length} 筆紀錄嗎？`)) return;
+      try {
+        const res = await fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'delete', rowIds: ids }),
+        });
+        const data = await res.json();
+        if (data.ok === false) throw new Error(data.message || '刪除失敗');
+        await fetchRecords();
+      } catch (err) {
+        alert(`刪除失敗：${err.message}`);
+      }
+    });
+
+    updateClock();
+    setInterval(updateClock, 1000);
+    initDateSelectors();
+    renderEmployeeSelect();
+    fetchRecords();
+  </script>
+</body>
+</html>
